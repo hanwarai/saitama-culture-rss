@@ -1,79 +1,38 @@
 name: ci
 
+# 生成コードは hanwarai/rss にあり、その lint / 型検査 / テストは向こうの ci.yaml が回す。
+# ここに残すのはワークフロー定義自体の検査だけ。
 on:
   pull_request:
-  push:
-    branches:
-      - main
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  # ジョブ名 quality は main の branch protection が必須チェックにしている。
+  # 変えると必須チェックが報告されず、PR が永久に pending になる
   quality:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
 
-      # uv 本体のバージョンは pyproject.toml の [dependency-groups] ci にピンしてあり、
-      # Dependabot (uv エコシステム) がそれを bump する。gh-pages.yaml と同じ手順。
-      # 複合アクションに切り出すと Dependabot の action 更新対象から外れうるため重複させている。
-      - name: Resolve uv version
-        id: uv-version
-        run: |
-          version=$(grep -oP '"uv==\K[0-9]+\.[0-9]+\.[0-9]+' pyproject.toml)
-          if [ -z "$version" ]; then
-            echo "::error::could not resolve uv version pin from pyproject.toml"
-            exit 1
-          fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v10.4.2
-        with:
-          version: ${{ steps.uv-version.outputs.version }}
-          enable-cache: true
-
-      - name: Setup Python
-        uses: actions/setup-python@v7
-        with:
-          python-version-file: "pyproject.toml"
-
-      # --locked: 素の `uv sync` はロックのずれを黙って再生成して隠すため、
-      # Dependabot PR の uv.lock 整合性はここでしか検出できない。
-      - name: Install the project
-        run: uv sync --locked
-
-      # ワークフロー定義自体の lint。actionlint 本体のバージョンは action 既定の latest に
-      # 任せる (ここを固定すると Dependabot が追えないピンになり、黙って腐る)。action 自体は
-      # SHA ピンなので供給網は押さえられている。
+      # actionlint 本体のバージョンは action 既定の latest に任せる (ここを固定すると
+      # Dependabot が追えないピンになり、黙って腐る)。action 自体は SHA ピン
       - name: Lint workflows
         uses: raven-actions/actionlint@b2c081142d48083ced1b35912160cab58b91b816 # v2.3.0
 
       # actionlint は式の中身しか検査しない。二重波括弧が一重に潰れると、YAML としても
       # ワークフロー定義としても妥当な「ただの文字列」になり、警告なしで素通りしてしまう
       # (2026-09-04: 実際に 6 リポジトリで Dependabot auto-merge が数日サイレントに壊れた)。
-      # 潰れた式を機械的に弾く。シェル変数の展開は波括弧の直後に空白を置かず、変数名に
-      # ドットや括弧も含まないため誤検知しない。
+      # シェル変数の展開は波括弧の直後に空白を置かず、変数名にドットや括弧も含まないため
+      # 誤検知しない
       - name: Guard against collapsed expressions
         run: |
           if grep -rnE '\$\{ |\$\{(github|secrets|steps|env|inputs|matrix|needs|runner|job|jobs|vars|strategy|hashFiles)[.(]' .github/workflows/; then
             echo "::error::GitHub Actions の式が波括弧 1 組に潰れている。上記の箇所を二重波括弧に直すこと"
             exit 1
           fi
-
-      - name: ruff check
-        run: uv run ruff check .
-
-      - name: ruff format
-        run: uv run ruff format --check .
-
-      - name: mypy
-        run: uv run mypy
-
-      - name: pytest
-        run: uv run pytest
